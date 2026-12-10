@@ -6,7 +6,6 @@ import {
   supabase,
   getSessionUser,
   fetchAllForUser,
-  fetchWeekEntries,
   signInWithGoogle,
   signOut,
   insertLog,
@@ -37,7 +36,6 @@ const on = (el, evt, fn) => el && el.addEventListener(evt, fn);
 
 let CACHE_ROWS = [];
 let SELECTED_DAY = null;
-let WEEK_ROWS = null;
 let SHOW_NOTES = false;
 const AUTH_REDIRECT_TO = getAuthRedirectUrl();
 let CALENDAR_YEAR = new Date().getFullYear();
@@ -45,8 +43,9 @@ let CALENDAR_OPEN = false;
 let EDITING_ID = null;
 let SESSION_ENDED_AT = null;
 let REFRESHING = null;
+let currentUserId = null;
 const ROW_CACHE_TTL_MS = 5 * 60 * 1000;
-const ROW_CACHE_PREFIX = 'workstack:rows:v2:';
+const ROW_CACHE_PREFIX = 'workstack:rows:v3:';
 
 function resetEntryDialog() {
   EDITING_ID = null;
@@ -85,47 +84,50 @@ function readISODateFromInput(inputEl) {
 
 // ---------------- Auth state -> UI ----------------
 async function refreshUI({ force = false } = {}) {
-  if (REFRESHING) return REFRESHING;
+  if (REFRESHING) {
+    await REFRESHING;
+    return force ? refreshUI({ force }) : null;
+  }
   REFRESHING = (async () => {
-  const user = await getSessionUser();
-  if (!user) {
-    CACHE_ROWS = [];
-    WEEK_ROWS = null;
-    document.getElementById('weeklySummary').innerHTML = '';
-    document.getElementById('statsDialog').close();
-    document.getElementById('statsContent').replaceChildren();
-    SELECTED_DAY = null;
-    document.getElementById('weeklySummary').hidden = true;
-    setSignedOutUI();
-    setEmpty('Sign in to load your log…');
-    return null;
-  }
-  setSignedInUI(user.email);
-
-  const cachedRows = readRowsCache(user.id);
-  if (cachedRows && !force) {
-    paintRows(cachedRows);
-  } else {
-    setLoading();
+    const user = await getSessionUser();
+    const userId = user?.id ?? null;
+    if (userId !== currentUserId || !userId) {
+      currentUserId = userId;
+      CACHE_ROWS = [];
+      SELECTED_DAY = null;
+      document.getElementById('weeklySummary').replaceChildren();
+      document.getElementById('weeklySummary').hidden = true;
+      document.getElementById('statsDialog').close();
+      document.getElementById('statsContent').replaceChildren();
+      els.entryDialog?.close();
+      if (CALENDAR_OPEN) closeCalendar();
+      setSignedOutUI();
     }
+    if (!userId) {
+      setEmpty('Sign in to load your log…');
+      return;
+    }
+    setSignedInUI(user.email);
 
-  try {
-    const [data, weeklyData] = await Promise.all([
-      fetchAllForUser(user.id),
-      fetchWeekEntries(user.id),
-    ]);
-    WEEK_ROWS = weeklyData;
-    writeRowsCache(user.id, data);
-    paintRows(data);
-  } catch (err) {
-    console.error(err);
-    WEEK_ROWS = null;
-    SELECTED_DAY = null;
-    document.getElementById('weeklySummary').hidden = true;
-    if (cachedRows) paintRows(cachedRows);
-    if (!cachedRows) setEmpty('Could not load your log. Check RLS/policies.');
-  }
-  return null;
+    const cachedRows = readRowsCache(userId);
+    if (cachedRows && !force) paintRows(cachedRows);
+    else setLoading();
+
+    try {
+      const data = await fetchAllForUser(userId);
+      if ((await getSessionUser())?.id !== userId) return;
+      writeRowsCache(userId, data);
+      paintRows(data);
+    } catch (err) {
+      console.error(err);
+      if ((await getSessionUser())?.id !== userId) return;
+      if (cachedRows) {
+        paintRows(cachedRows);
+      } else {
+        document.getElementById('weeklySummary').hidden = true;
+        setEmpty('Could not load your log. Please try again.');
+      }
+    }
   })();
   try {
     await REFRESHING;
@@ -136,7 +138,7 @@ async function refreshUI({ force = false } = {}) {
 
 function paintRows(rows) {
   CACHE_ROWS = rows || [];
-  if (WEEK_ROWS) renderWeeklySummary(WEEK_ROWS, SELECTED_DAY, selectWeekDay);
+  renderWeeklySummary(CACHE_ROWS, SELECTED_DAY, selectWeekDay);
   if (!CACHE_ROWS.length) {
     setEmpty('No entries yet. Start your first session!');
     return;
@@ -149,15 +151,19 @@ function paintRows(rows) {
 
 function selectWeekDay(date) {
   SELECTED_DAY = date;
-  if (WEEK_ROWS) renderWeeklySummary(WEEK_ROWS, SELECTED_DAY, selectWeekDay);
+  renderWeeklySummary(CACHE_ROWS, SELECTED_DAY, selectWeekDay);
   renderFilteredRows();
   renderProjects(CACHE_ROWS);
 }
 
 function renderFilteredRows() {
-  const rows = SELECTED_DAY ? (WEEK_ROWS || []).filter(row => String(row.date).slice(0, 10) === SELECTED_DAY) : CACHE_ROWS;
-  renderRows(rows, SHOW_NOTES, { onEdit: openEditDialog, onProject: openProjectFromTable });
-  if (!rows.length && SELECTED_DAY) setEmpty('No entries for this day.');
+  const rows = SELECTED_DAY ? CACHE_ROWS.filter(row => String(row.date).slice(0, 10) === SELECTED_DAY) : CACHE_ROWS;
+  renderRows(rows, SHOW_NOTES, {
+    onEdit: openEditDialog,
+    onProject: openProjectFromTable,
+    historyKey: SELECTED_DAY,
+    emptyMessage: 'No entries for this day.'
+  });
 }
 
 function openProjectFromTable(projectName) {
@@ -201,8 +207,10 @@ function clearRowsCache(userId) {
 window.addEventListener('load', refreshUI);
 
 // Keep UI in sync with auth changes
-supabase.auth.onAuthStateChange((evt) => {
-  if (evt === 'SIGNED_IN' || evt === 'SIGNED_OUT') refreshUI();
+supabase.auth.onAuthStateChange((evt, session) => {
+  if (evt === 'SIGNED_IN' || evt === 'SIGNED_OUT') {
+    setTimeout(() => refreshUI({ force: (session?.user?.id ?? null) !== currentUserId }), 0);
+  }
 });
 
 // ---------------- Toolbar ----------------
@@ -404,7 +412,8 @@ on(els.deleteEntry, 'click', async () => {
   try {
     await deleteLogEntry(EDITING_ID);
     els.entryDialog?.close?.();
-    await refreshUI();
+    clearRowsCache((await getSessionUser())?.id);
+    await refreshUI({ force: true });
     resetEntryDialog();
   } catch (err) {
     console.error(err);

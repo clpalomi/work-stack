@@ -47,21 +47,20 @@ export const els = {
   deleteEntry: document.getElementById('delete-entry'),
 };
 
-let SHOW_ALL_SESSIONS = false;
+let historyPage = 0;
+let historyKey = null;
 let PROJECTS_PANEL_OPEN = false;
-let SHOW_ALL_PROJECTS = false;
 let ACTIVE_PROJECT_KEY = '';
 let PROJECTS_FILTER_KEY = '';
-const DEFAULT_VISIBLE_SESSIONS = 5;
-const SHOW_ALL_VISIBLE_ROWS = 10;
-const MAX_MENU_PROJECTS = 5;
+const SESSIONS_PER_PAGE = 50;
 const LIGHT_PROJECT_TOKEN_MINUTES = 30;
 const DARK_PROJECT_TOKEN_MINUTES = 300;
 const PARTIAL_PROJECT_TOKEN_STEP_MINUTES = LIGHT_PROJECT_TOKEN_MINUTES / 3;
 
 export function setSignedOutUI() {
   PROJECTS_PANEL_OPEN = false;
-  SHOW_ALL_PROJECTS = false;
+  historyPage = 0;
+  historyKey = null;
   ACTIVE_PROJECT_KEY = '';
   PROJECTS_FILTER_KEY = '';
   const login = document.getElementById('menu-login');
@@ -85,6 +84,7 @@ export function setSignedInUI(email) {
 }
 
 export function setLoading() {
+  removeNote();
   if (els.tableWrap) els.tableWrap.innerHTML = '<p>Loading…</p>';
   if (els.projectsWrap) {
     els.projectsWrap.innerHTML = '';
@@ -93,6 +93,7 @@ export function setLoading() {
 }
 
 export function setEmpty(msg='No entries yet.') {
+  removeNote();
   if (els.tableWrap) els.tableWrap.innerHTML = `<p>${msg}</p>`;
   if (els.projectsWrap) {
     els.projectsWrap.innerHTML = '';
@@ -165,14 +166,22 @@ export function isoToDMY(value) {
 // Table render (Task, Project, Minutes, Date, Notes?)
 // =====================
 export function renderRows(rows, _showNotes = false, handlers = {}) {
+  removeNote();
+  if (historyKey !== handlers.historyKey) {
+    historyKey = handlers.historyKey;
+    historyPage = 0;
+  }
   if (!rows?.length) {
-    setEmpty();
+    historyPage = 0;
+    setEmpty(handlers.emptyMessage);
     return;
   }
 
   const totalRows = rows.length;
-  if (totalRows <= DEFAULT_VISIBLE_SESSIONS) SHOW_ALL_SESSIONS = false;
-  const visibleRows = SHOW_ALL_SESSIONS ? rows : rows.slice(0, DEFAULT_VISIBLE_SESSIONS);
+  const lastPage = Math.ceil(totalRows / SESSIONS_PER_PAGE) - 1;
+  historyPage = Math.min(historyPage, lastPage);
+  const offset = historyPage * SESSIONS_PER_PAGE;
+  const visibleRows = rows.slice(offset, offset + SESSIONS_PER_PAGE);
 
   const head = `
     <thead><tr>
@@ -183,7 +192,7 @@ export function renderRows(rows, _showNotes = false, handlers = {}) {
       <th class="actions-col"> </th>
     </tr></thead>`;
 
-const body = visibleRows.map(r => {
+  const body = visibleRows.map(r => {
     const hasNote = !!(r.notes && String(r.notes).trim());
     const preview = hasNote ? notePreview(r.notes) : '';
     const full = hasNote ? String(r.notes).trim() : '';
@@ -203,34 +212,65 @@ const body = visibleRows.map(r => {
   }).join('');
 
   if (els.tableWrap) {
-    const remaining = Math.max(0, totalRows - DEFAULT_VISIBLE_SESSIONS);
-    const summary = totalRows > DEFAULT_VISIBLE_SESSIONS
-      ? `<div style="padding:10px 12px 0; color: var(--muted); font-size: .85rem;">
-           ${SHOW_ALL_SESSIONS ? `Showing all ${totalRows} sessions` : `Showing latest ${DEFAULT_VISIBLE_SESSIONS} of ${totalRows} sessions`}
-         </div>`
+    const paging = lastPage > 0
+      ? `<nav class="history-pages" aria-label="Session history pages">
+           <button class="inline-toggle-btn" type="button" data-history-step="-1" ${historyPage === 0 ? 'disabled' : ''}>Newer sessions</button>
+           <span role="status">Showing ${offset + 1}–${offset + visibleRows.length} of ${totalRows}</span>
+           <button class="inline-toggle-btn" type="button" data-history-step="1" ${historyPage === lastPage ? 'disabled' : ''}>Older sessions</button>
+         </nav>`
       : '';
-    const toggleBtn = totalRows > DEFAULT_VISIBLE_SESSIONS
-      ? `<div style="padding:10px 12px;">
-           <button id="btnToggleSessions" class="inline-toggle-btn" type="button">
-             ${SHOW_ALL_SESSIONS ? 'Show fewer sessions' : `Show all sessions (+${remaining})`}
-           </button>
-         </div>`
-      : '';
-    const tableClass = SHOW_ALL_SESSIONS ? 'table-scroll' : '';
-    els.tableWrap.innerHTML = `${summary}<div class="${tableClass}"><table class="table">${head}<tbody>${body}</tbody></table></div>${toggleBtn}`;
-    if (SHOW_ALL_SESSIONS) {
-      const wrap = els.tableWrap.querySelector('.table-scroll');
-      const table = wrap?.querySelector('table');
-      const headRow = table?.querySelector('thead tr');
-      const rowsToMeasure = Array.from(table?.querySelectorAll('tbody tr') || []).slice(0, SHOW_ALL_VISIBLE_ROWS);
-      if (wrap && headRow && rowsToMeasure.length) {
-        const totalRowsHeight = rowsToMeasure.reduce((sum, tr) => sum + tr.getBoundingClientRect().height, 0);
-        const headHeight = headRow.getBoundingClientRect().height;
-        wrap.style.maxHeight = `${Math.ceil(totalRowsHeight + headHeight + 2)}px`;
-      }
-    }
-
+    els.tableWrap.innerHTML = `<div class="table-scroll"><table class="table">${head}<tbody>${body}</tbody></table></div>${paging}`;
+    els.tableWrap.querySelector('.table-scroll').addEventListener('scroll', removeNote, { passive: true });
     const noteRows = els.tableWrap.querySelectorAll('tbody tr.has-note');
+
+    noteRows.forEach(tr => {
+      tr.addEventListener('mouseenter', () => {
+        const preview = tr.dataset.notePreview || '';
+        if (preview) showNote(preview);
+      });
+      tr.addEventListener('mousemove', (e) => moveNote(e.clientX, e.clientY));
+      tr.addEventListener('mouseleave', removeNote);
+
+      // Click to expand only if truncated
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, input, textarea, select')) return;
+        if (tr.dataset.hasMore === '1') alert(tr.dataset.noteFull);
+      });
+    });
+
+    els.tableWrap.querySelectorAll('button[data-table-project-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = String(btn.dataset.tableProjectKey || '').trim();
+        const row = visibleRows.find((item) => normalizeProjectKey(item.project) === key);
+        if (row && typeof handlers.onProject === 'function') handlers.onProject(row.project);
+      });
+    });
+
+    els.tableWrap.querySelectorAll('button[data-edit-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = String(btn.dataset.editId || '').trim();
+        const row = visibleRows.find((item) => String(item.id) === id);
+        if (row && typeof handlers.onEdit === 'function') handlers.onEdit(row);
+      });
+    });
+
+    els.tableWrap.querySelectorAll('button[data-history-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        historyPage += Number(btn.dataset.historyStep);
+        renderRows(rows, _showNotes, handlers);
+        const selector = `button[data-history-step="${btn.dataset.historyStep}"]:enabled`;
+        const nextFocus = els.tableWrap.querySelector(selector)
+          || els.tableWrap.querySelector('button[data-history-step]:enabled');
+        nextFocus?.focus();
+      });
+    });
+  }
+
+  if (els.count) {
+    const n = rows.length;
+    els.count.textContent = `${n} entr${n === 1 ? 'y' : 'ies'}`;
+  }
+}
 
 let noteEl = null;
 function showNote(text) {
@@ -258,53 +298,7 @@ function removeNote() {
   noteEl = null;
 }
 
-noteRows.forEach(tr => {
-  tr.addEventListener('mouseenter', () => {
-    const preview = tr.dataset.notePreview || '';
-    if (preview) showNote(preview);
-  });
-  tr.addEventListener('mousemove', (e) => moveNote(e.clientX, e.clientY));
-  tr.addEventListener('mouseleave', removeNote);
-
-  // Click to expand only if truncated
-  tr.addEventListener('click', (e) => {
-    if (e.target.closest('button, a, input, textarea, select')) return;
-    if (tr.dataset.hasMore === '1') alert(tr.dataset.noteFull);
-  });
-});
-
-// Safety: remove tooltip if table updates or window scrolls
-window.addEventListener('scroll', removeNote, { passive:true });
-    els.tableWrap.querySelectorAll('button[data-table-project-key]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = String(btn.dataset.tableProjectKey || '').trim();
-        const row = rows.find((item) => normalizeProjectKey(item.project) === key);
-        if (row && typeof handlers.onProject === 'function') handlers.onProject(row.project);
-      });
-    });
-    
-    els.tableWrap.querySelectorAll('button[data-edit-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = String(btn.dataset.editId || '').trim();
-        const row = rows.find((item) => String(item.id) === id);
-        if (row && typeof handlers.onEdit === 'function') handlers.onEdit(row);
-      });
-    });
-    
-    const btnToggleSessions = document.getElementById('btnToggleSessions');
-    if (btnToggleSessions) {
-      btnToggleSessions.addEventListener('click', () => {
-        SHOW_ALL_SESSIONS = !SHOW_ALL_SESSIONS;
-        renderRows(rows, _showNotes, handlers);
-      });
-    }
-  }
-
-  if (els.count) {
-    const n = rows.length;
-    els.count.textContent = `${n} entr${n === 1 ? 'y' : 'ies'}`;
-  }
-}
+window.addEventListener('scroll', removeNote, { passive: true });
 
 function renderTableProjectCell(projectName) {
   const name = String(projectName || '').trim();
@@ -345,10 +339,6 @@ export function renderProjects(rows) {
   if (!els.projectsWrap) return;
 
   const allProjects = getLatestProjects(rows);
-  const filteredProjects = PROJECTS_FILTER_KEY
-    ? allProjects.filter((project) => project.key === PROJECTS_FILTER_KEY)
-    : allProjects;
-
   if (!allProjects.some((project) => project.key === PROJECTS_FILTER_KEY)) {
     PROJECTS_FILTER_KEY = '';
   }
@@ -358,12 +348,10 @@ export function renderProjects(rows) {
 
   const hasProjectFilter = !!PROJECTS_FILTER_KEY;
   const projects = hasProjectFilter
-    ? filteredProjects
-    : (SHOW_ALL_PROJECTS ? allProjects : allProjects.slice(0, MAX_MENU_PROJECTS));
+    ? allProjects.filter((project) => project.key === PROJECTS_FILTER_KEY)
+    : allProjects;
   const title = hasProjectFilter ? 'Project details' : 'My projects';
-  const badgeLabel = hasProjectFilter
-    ? 'Selected project'
-    : (SHOW_ALL_PROJECTS ? `All ${allProjects.length}` : `Latest ${projects.length}`);
+  const badgeLabel = hasProjectFilter ? 'Selected project' : String(allProjects.length);
 
   if (!PROJECTS_PANEL_OPEN) {
     els.projectsWrap.hidden = true;
@@ -379,7 +367,7 @@ export function renderProjects(rows) {
         <div class="projects-card-h">
           <h2 id="projects-title">${escapeHtml(title)}</h2>
         </div>
-        <p class="projects-empty">No projects yet. Add a work session to see your latest projects here.</p>
+        <p class="projects-empty">No projects yet. Add a work session to see your projects here.</p>
       </section>`;
     return;
   }
@@ -387,6 +375,12 @@ export function renderProjects(rows) {
   const items = projects.map((project) => {
     const isActive = project.key === ACTIVE_PROJECT_KEY;
     const taskBreakdown = isActive ? renderProjectTaskBreakdown(rows, project) : '';
+    const addEntryControl = isActive || hasProjectFilter
+      ? `<div class="selected-project-actions">
+           <button type="button" class="add-project-entry-btn" data-add-project-entry="${escapeAttr(project.name)}" aria-label="Add a task to ${escapeAttr(project.name)}" title="Add a task to this project">+</button>
+           <span>Add a task and minutes to this project</span>
+         </div>`
+      : '';
     return `
       <li class="project-summary-item${isActive ? ' is-active' : ''}">
         <div class="project-summary-main">
@@ -396,34 +390,19 @@ export function renderProjects(rows) {
           <small>Latest activity ${escapeHtml(isoToDMY(project.latestISO))}</small>
         </div>
         <span class="project-summary-time">${escapeHtml(formatDuration(project.minutes))}</span>
+        ${addEntryControl}
         ${taskBreakdown}
       </li>
     `;
   }).join('');
 
-  const hiddenCount = Math.max(0, allProjects.length - MAX_MENU_PROJECTS);
-  const showAllControl = !hasProjectFilter && hiddenCount > 0
-    ? `<div class="projects-card-actions">
-         <button id="btnToggleProjects" class="inline-toggle-btn" type="button">
-           ${SHOW_ALL_PROJECTS ? 'Show recent projects' : `Show all projects (+${hiddenCount})`}
-         </button>
-       </div>`
-    : '';
-  const addEntryControl = hasProjectFilter && projects[0]
-    ? `<div class="selected-project-actions">
-         <button type="button" class="add-project-entry-btn" data-add-project-entry="${escapeAttr(projects[0].name)}" aria-label="Add a task to ${escapeAttr(projects[0].name)}" title="Add a task to this project">+</button>
-         <span>Add a task and minutes to this project</span>
-       </div>`
-    : '';
   els.projectsWrap.innerHTML = `
     <section class="projects-card" aria-labelledby="projects-title">
       <div class="projects-card-h">
         <h2 id="projects-title">${escapeHtml(title)}</h2>
         <span class="badge">${escapeHtml(badgeLabel)}</span>
       </div>
-      ${addEntryControl}
       <ol class="project-summary-list">${items}</ol>
-      ${showAllControl}
     </section>`;
 
   els.projectsWrap.querySelectorAll('button[data-project-key]').forEach((btn) => {
@@ -431,23 +410,18 @@ export function renderProjects(rows) {
       const key = String(btn.dataset.projectKey || '').trim();
       ACTIVE_PROJECT_KEY = ACTIVE_PROJECT_KEY === key ? '' : key;
       renderProjects(rows);
+      els.projectsWrap.querySelector(`button[data-project-key="${CSS.escape(key)}"]`)?.focus();
     });
   });
 
-  els.projectsWrap.querySelector('button[data-add-project-entry]')?.addEventListener('click', (event) => {
-    els.projectsWrap.dispatchEvent(new CustomEvent('add-project-entry', {
-      bubbles: true,
-      detail: { project: event.currentTarget.dataset.addProjectEntry || '' }
-    }));
-  });
-
-  const btnToggleProjects = document.getElementById('btnToggleProjects');
-  if (btnToggleProjects) {
-    btnToggleProjects.addEventListener('click', () => {
-      SHOW_ALL_PROJECTS = !SHOW_ALL_PROJECTS;
-      renderProjects(rows);
+  els.projectsWrap.querySelectorAll('button[data-add-project-entry]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.projectsWrap.dispatchEvent(new CustomEvent('add-project-entry', {
+        bubbles: true,
+        detail: { project: btn.dataset.addProjectEntry || '' }
+      }));
     });
-  }
+  });
 }
 
 export function showProjects(rows) {
@@ -468,7 +442,7 @@ export function showProject(rows, projectName) {
   els.projectsWrap?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-function getLatestProjects(rows, limit = Infinity) {
+function getLatestProjects(rows) {
   const byProject = new Map();
   for (const row of (rows || [])) {
     const name = String(row.project || '').trim();
@@ -492,8 +466,7 @@ function getLatestProjects(rows, limit = Infinity) {
   }
 
   return Array.from(byProject.values())
-    .sort((a, b) => (b.latest - a.latest) || a.name.localeCompare(b.name))
-    .slice(0, limit);
+    .sort((a, b) => (b.latest - a.latest) || a.name.localeCompare(b.name));
 }
 
 function renderProjectTaskBreakdown(rows, project) {

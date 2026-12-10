@@ -12,5 +12,4 @@ export const APP = {
   bottomCtaSignedIn: 'Sign out',
   emptySignedOut: 'Sign in to load your log…',
   emptyNoData: 'No entries yet. Start your first session!',
-  tableLimit: 100,
 };

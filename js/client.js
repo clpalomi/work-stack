@@ -1,7 +1,7 @@
 import { weekRange } from './weekly.js';
 // js/client.js
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, APP } from './config.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // Use defaults: detectSessionInUrl:true, flowType:pkce (web)
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -61,15 +61,8 @@ export async function signOut() {
 }
 
 export async function fetchLog() {
-  // adjust table/columns if yours differ
-  const { data, error } = await supabase
-    .from('work_log')
-    .select('date, task, project, minutes, notes')
-    .order('date', { ascending: false })
-    .limit(APP.tableLimit);
-
-  if (error) throw error;
-  return data || [];
+  const rows = await fetchAllForUser();
+  return rows.map(({ date, task, project, minutes, notes }) => ({ date, task, project, minutes, notes }));
 }
 
 // client.js (append these)
@@ -92,18 +85,10 @@ export async function insertLog({ task, project, minutes, dateISO, notes, startT
 export async function fetchAllForUser(userId) {
   const resolvedUserId = userId || (await supabase.auth.getUser()).data.user?.id;
   if (!resolvedUserId) throw new Error('Not signed in');
-  const { data, error } = await supabase
-    .from('work_log')
-    .select('*')
-    .eq('user_id', resolvedUserId)
-    .order('date', { ascending: false })
-    .order('id', { ascending: false })
-    .limit(APP.tableLimit);
-  if (error) throw error;
-  return data ?? [];
+  return fetchUserEntries(resolvedUserId);
 }
 
-// Fetch both complete calendar weeks independently of the recent-entry table limit.
+// Fetch both complete calendar weeks.
 export async function fetchWeekEntries(userId, now = new Date()) {
   if (!userId) throw new Error('Not signed in');
   const { start, end } = weekRange(now);
@@ -112,24 +97,28 @@ export async function fetchWeekEntries(userId, now = new Date()) {
 
 export async function fetchEntriesBetween(userId, start, end) {
   if (!userId) throw new Error('Not signed in');
+  return fetchUserEntries(userId, { start, end });
+}
+
+async function fetchUserEntries(userId, dates) {
   const rows = [];
   const pageSize = 500;
   while (true) {
-    const { data, error, count } = await supabase
+    const query = supabase
       .from('work_log')
       .select('*', { count: 'exact' })
-      .eq('user_id', userId)
-      .gte('date', start)
-      .lte('date', end)
+      .eq('user_id', userId);
+    if (dates) query.gte('date', dates.start).lte('date', dates.end);
+    const { data, error, count } = await query
       .order('date', { ascending: false })
       .order('id', { ascending: false })
       .range(rows.length, rows.length + pageSize - 1);
     if (error) throw error;
     const page = data ?? [];
     rows.push(...page);
-    if (count !== null && rows.length >= count) return rows;
+    if (count != null && rows.length >= count) return rows;
     if (!page.length) {
-      if (count > rows.length) throw new Error('Incomplete weekly entries response');
+      if (count > rows.length) throw new Error('Incomplete work log response');
       return rows;
     }
   }

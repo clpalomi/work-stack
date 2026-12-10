@@ -197,6 +197,20 @@
       overflow-y: auto;
       max-height: 520px;
     }
+    .history-pages {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: .75rem;
+      padding: 10px 12px;
+      color: var(--muted);
+      font-size: .85rem;
+    }
+    .history-pages button:disabled {
+      opacity: .5;
+      cursor: default;
+    }
     .table .actions-col { width: 78px; text-align: right; }
     .table-project-btn {
       display: inline;
@@ -241,7 +255,7 @@
       cursor: pointer;
       transition: border-color .15s ease, box-shadow .15s ease;
     }
-    .inline-toggle-btn:hover {
+    .inline-toggle-btn:enabled:hover {
       border-color: color-mix(in srgb, var(--ring) 35%, var(--border));
       box-shadow: 0 8px 16px rgba(0,0,0,.12);
     }
@@ -343,9 +357,9 @@
     .project-summary-item small { display: block; color: var(--muted); margin-top: 3px; }
     .project-summary-time { font-weight: 800; white-space: nowrap; }
     .project-task-breakdown { grid-column: 1 / -1; min-width: 0; }
-    .projects-card-actions { padding: 14px 18px; border-top: 1px solid var(--border); }
     .projects-empty { margin: 0; padding: 16px 18px; color: var(--muted); }
     .selected-project-actions {
+      grid-column: 1 / -1;
       display: flex;
       align-items: center;
       gap: 10px;
